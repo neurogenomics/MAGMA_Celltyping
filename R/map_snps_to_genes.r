@@ -58,6 +58,16 @@
 #' @param force_new Set to \code{TRUE} to
 #' rerun \code{MAGMA} even if the output files already exist.
 #'  (Default: \code{FALSE}).
+#' @param backend Execution backend: \code{"magma"} (default, official MAGMA
+#' binary) or \code{"magma_cache"} (clean-room MIT cached engine from
+#' \code{neurogenomics/magma-cache}).
+#' @param ld_cache Optional path to a reusable \code{.mldc} LD reference cache
+#' file (used when \code{backend = "magma_cache"}). If the file does not yet
+#' exist, it is built once automatically and reused on subsequent calls.
+#' @param threads Optional positive integer number of CPU threads (used when
+#' \code{backend = "magma_cache"}).
+#' @param magma_cache_bin Optional explicit path to the \code{magma-cache}
+#' executable (overrides \code{MAGMA_CACHE_BIN} and \code{PATH} lookup).
 #' @inheritParams get_genome_ref
 #' @inheritParams celltype_associations_pipeline
 #'
@@ -90,20 +100,37 @@ map_snps_to_genes <- function(path_formatted,
                                   which="cache"), 
                               force_new = FALSE,
                               version = NULL,
-                              verbose = TRUE) {
+                              verbose = TRUE,
+                              backend = c("magma", "magma_cache"),
+                              ld_cache = NULL,
+                              threads = NULL,
+                              magma_cache_bin = NULL) {
   # devoptera::args2vars(map_snps_to_genes)
 
-  #### Check MAGMA installation ####
-  magma_check(version = version, 
-              verbose = verbose)
+  backend <- check_backend(backend)
+  #### Check MAGMA / magma-cache installation ####
+  if (identical(backend, "magma_cache")) {
+      magma_cache_x <- magma_cache_check(
+          magma_cache_bin = magma_cache_bin,
+          verbose = verbose
+      )
+      threads_flag <- magma_cache_threads_flag(threads)
+  } else {
+      magma_check(version = version, 
+                  verbose = verbose)
+  }
   #### Check duplicate args ####
   duplicate <- check_duplicate(duplicate=duplicate)
   synonym_dup <- check_synonym_dup(synonym_dup=synonym_dup)
+  use_warm_ld_cache <- identical(backend, "magma_cache") &&
+      !is.null(ld_cache) && nzchar(ld_cache) && file.exists(ld_cache)
   #### Download  1000 Genomes reference panel ####
-  genome_ref_path <- get_genome_ref(genome_ref_path = genome_ref_path,
-                                    storage_dir = storage_dir,
-                                    population = population,
-                                    verbose = verbose)
+  if (!use_warm_ld_cache) {
+      genome_ref_path <- get_genome_ref(genome_ref_path = genome_ref_path,
+                                        storage_dir = storage_dir,
+                                        population = population,
+                                        verbose = verbose)
+  }
   path_formatted <- fix_path(path_formatted)
   magmaPaths <- get_magma_paths(
       gwas_sumstats_path = path_formatted,
@@ -115,9 +142,12 @@ map_snps_to_genes <- function(path_formatted,
   genes_annot <- paste0(outPath,".genes.annot")
   genes_out <- paste0(outPath,".genes.out")
   #### Check for existing files ####
-  if ((file.exists(genes_annot) &
-      file.exists(genes_out)) &
-      (force_new == FALSE)) {
+  has_existing <- if (use_warm_ld_cache) {
+      file.exists(genes_out)
+  } else {
+      file.exists(genes_annot) & file.exists(genes_out)
+  }
+  if (has_existing & (force_new == FALSE)) {
       message("Precomputed file detected: ", genes_out)
       return(genes_out)
   }
@@ -130,51 +160,103 @@ map_snps_to_genes <- function(path_formatted,
   # (if it wasn't provided as an argument)
   n_arg <- check_n(path_formatted = path_formatted, 
                    N = N) 
-  #### Get genome build ####
-  if (is.null(genome_build)) {
-      genome_build <-
-          MungeSumstats::get_genome_builds(sumstats_list = path_formatted,
-                                           names_from_paths = TRUE)
+  if (!use_warm_ld_cache) {
+      #### Get genome build ####
+      if (is.null(genome_build)) {
+          genome_build <-
+              MungeSumstats::get_genome_builds(sumstats_list = path_formatted,
+                                               names_from_paths = TRUE)
+      }
+      #### Determine which genome build it uses & get path to gene loc file ####
+      genomeLocFile <- check_genomeLocFile(genome_build = genome_build,
+                                           path_formatted = path_formatted,
+                                           storage_dir = storage_dir)
+      #### Create genes.annot ####
+      message_parallel("\n==== MAGMA Step 1: Generate genes.annot file ====\n")
+      magma_cmd <- sprintf(
+          paste("magma",
+                "--annotate window=%s,%s",
+                "--snp-loc '%s'",
+                "--gene-loc '%s'",
+                "--out '%s'"),
+          upstream_kb, 
+          downstream_kb, 
+          path_formatted, 
+          genomeLocFile, 
+          outPath
+      )
+      #### Run MAGMA command ####
+      if (identical(backend, "magma_cache")) {
+          magma_cache_run(cmd = magma_cmd,
+                          magma_cache_bin = magma_cache_x,
+                          verbose = verbose)
+      } else {
+          magma_run(cmd = magma_cmd, 
+                    version = version)
+      }
   }
-  #### Determine which genome build it uses & get path to gene loc file ####
-  genomeLocFile <- check_genomeLocFile(genome_build = genome_build,
-                                       path_formatted = path_formatted,
-                                       storage_dir = storage_dir)
-  #### Create genes.annot ####
-  message_parallel("\n==== MAGMA Step 1: Generate genes.annot file ====\n")
-  magma_cmd <- sprintf(
-      paste("magma",
-            "--annotate window=%s,%s",
-            "--snp-loc '%s'",
-            "--gene-loc '%s'",
-            "--out '%s'"),
-      upstream_kb, 
-      downstream_kb, 
-      path_formatted, 
-      genomeLocFile, 
-      outPath
-  )
-  #### Run MAGMA command ####
-  magma_run(cmd = magma_cmd, 
-            version = version) 
   #### Create genes.out ####
   message_parallel("\n==== MAGMA Step 2: Generate genes.out ====\n")
-  magma_cmd <- sprintf(
-      paste("magma",
-            "--bfile '%s'",paste0("synonym-dup=",shQuote(synonym_dup)),
-            "--pval '%s' %s",paste0("duplicate=",shQuote(duplicate)),
-            if(isTRUE(genes_only)) "--genes-only" else NULL,
-            "--gene-annot '%s.genes.annot'",
-            "--out '%s'"
-            ),
-      genome_ref_path, 
-      path_formatted,n_arg,
-      magmaPaths$filePathPrefix,
-      outPath
-  )
-  #### Run MAGMA command ####
-  magma_run(cmd = magma_cmd, 
-            version = version)
+  if (identical(backend, "magma_cache")) {
+      if (!is.null(ld_cache) && nzchar(ld_cache)) {
+          ld_cache_path <- fix_path(ld_cache)
+          if (!file.exists(ld_cache_path)) {
+              dir.create(dirname(ld_cache_path), showWarnings = FALSE, recursive = TRUE)
+              build_cmd <- trimws(paste(
+                  "magma-cache",
+                  sprintf("--build-ld-cache '%s'", ld_cache_path),
+                  sprintf("--bfile '%s'", genome_ref_path),
+                  paste0("synonym-dup=", shQuote(synonym_dup)),
+                  sprintf("--gene-annot '%s.genes.annot'", magmaPaths$filePathPrefix),
+                  threads_flag
+              ))
+              magma_cache_run(cmd = build_cmd,
+                              magma_cache_bin = magma_cache_x,
+                              verbose = verbose)
+          }
+          magma_cmd <- trimws(paste(
+              "magma-cache",
+              sprintf("--ld-cache '%s'", ld_cache_path),
+              sprintf("--pval '%s' %s", path_formatted, n_arg),
+              paste0("duplicate=", shQuote(duplicate)),
+              if (isTRUE(genes_only)) "--genes-only" else "",
+              threads_flag,
+              sprintf("--out '%s'", outPath)
+          ))
+      } else {
+          magma_cmd <- trimws(paste(
+              "magma-cache",
+              sprintf("--bfile '%s'", genome_ref_path),
+              paste0("synonym-dup=", shQuote(synonym_dup)),
+              sprintf("--pval '%s' %s", path_formatted, n_arg),
+              paste0("duplicate=", shQuote(duplicate)),
+              if (isTRUE(genes_only)) "--genes-only" else "",
+              sprintf("--gene-annot '%s.genes.annot'", magmaPaths$filePathPrefix),
+              threads_flag,
+              sprintf("--out '%s'", outPath)
+          ))
+      }
+      magma_cache_run(cmd = magma_cmd,
+                      magma_cache_bin = magma_cache_x,
+                      verbose = verbose)
+  } else {
+      magma_cmd <- sprintf(
+          paste("magma",
+                "--bfile '%s'",paste0("synonym-dup=",shQuote(synonym_dup)),
+                "--pval '%s' %s",paste0("duplicate=",shQuote(duplicate)),
+                if(isTRUE(genes_only)) "--genes-only" else NULL,
+                "--gene-annot '%s.genes.annot'",
+                "--out '%s'"
+                ),
+          genome_ref_path, 
+          path_formatted,n_arg,
+          magmaPaths$filePathPrefix,
+          outPath
+      )
+      #### Run MAGMA command ####
+      magma_run(cmd = magma_cmd, 
+                version = version)
+  }
   # Return path to genes.out file
   return(genes_out)
 }
