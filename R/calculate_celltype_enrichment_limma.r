@@ -104,33 +104,59 @@ calculate_celltype_enrichment_limma <- function(
     #### Initialise variables ####
     ps <- coef <- rep(0, length(allCellTypes))
     names(ps) <- names(coef) <- allCellTypes
+    hgnc_all <- magmaAdjZ$hgnc_symbol
+    spec_idx <- match(hgnc_all, rownames(spec))
+    has_dup_sym <- anyDuplicated(hgnc_all) > 0L
+    magma_non_sym_cols <- setdiff(colnames(magmaAdjZ), "hgnc_symbol")
+    probs_dec <- seq(from = 0, to = 1, by = 0.1)
     #### Loop over each celltype testing for enrichment ####
-    count <- 0; res_all <- list(); input_all <- list()
+    count <- 0; res_all <- if (return_all) vector("list", length(allCellTypes)) else NULL
+    input_all <- if (return_all) vector("list", length(allCellTypes)) else NULL
+    if (return_all) names(res_all) <- names(input_all) <- allCellTypes
     for (ct1 in allCellTypes) {
         count <- count + 1
         messager("Running enrichment tests:",ct1,v=verbose)
-        hgncS <- magmaAdjZ$hgnc_symbol
-        props <- spec[hgncS, ct1]
-        notExp <- rep(0, length(props))
-        #### Drop any genes with expression below threshold ####
-        hgncS <- hgncS[props > thresh]
-        props <- props[props > thresh]
-        notExp[props < thresh] <- -1
+        props_all <- spec[spec_idx, ct1]
+        keep <- which(props_all > thresh)
+        props <- props_all[keep]
         #### Determine which expression decile genes fall into ####
-        quantiles <- stats::quantile(props[props > thresh],
-                                     probs = seq(from = 0, to = 1, by = 0.1))
+        quantiles <- stats::quantile(props, probs = probs_dec)
         perc <- as.numeric(cut(props, quantiles, include.lowest = TRUE))
         perc[is.na(perc)] <- 0
-        #### Merge decile groups with MAGMA zscores ####
-        geneGroups <- data.frame(
-            hgnc_symbol = hgncS,
-            proportion = props,
-            percentile = perc
-        )
-        magma_with_ct1 <- geneGroups |>
-            merge(magmaAdjZ, by = "hgnc_symbol") |>
-            dplyr::filter(percentile >= 0)
-        input_all[[ct1]] <- magma_with_ct1
+        #### Join decile groups with MAGMA zscores ####
+        if (!has_dup_sym) {
+            magma_with_ct1 <- data.frame(
+                hgnc_symbol = hgnc_all[keep],
+                proportion = props,
+                percentile = perc,
+                stringsAsFactors = FALSE
+            )
+            magma_with_ct1 <- cbind(
+                magma_with_ct1,
+                magmaAdjZ[keep, magma_non_sym_cols, drop = FALSE]
+            )
+            if (return_all) {
+                magma_with_ct1 <- magma_with_ct1[
+                    order(magma_with_ct1$hgnc_symbol), , drop = FALSE
+                ]
+                rownames(magma_with_ct1) <- NULL
+                input_all[[ct1]] <- magma_with_ct1
+            } else {
+                rownames(magma_with_ct1) <- NULL
+            }
+        } else {
+            geneGroups <- data.frame(
+                hgnc_symbol = hgnc_all[keep],
+                proportion = props,
+                percentile = perc
+            )
+            magma_with_ct1 <- geneGroups |>
+                merge(magmaAdjZ, by = "hgnc_symbol") |>
+                dplyr::filter(percentile >= 0)
+            if (return_all) {
+                input_all[[ct1]] <- magma_with_ct1
+            }
+        }
         #### Fit a linear model and get p-value and coefficient (slope) ####
         expMat <- matrix(0, nrow = 1, ncol = dim(magma_with_ct1)[1])
         expMat[1, ] <- magma_with_ct1$ADJ_ZSTAT
@@ -144,7 +170,9 @@ calculate_celltype_enrichment_limma <- function(
         res[res$logFC >= 0, "P.Value"] <- res[res$logFC >= 0, "P.Value"] / 2
         #### Convert p-value to one-sided ####
         ps[count] <- res$P.Value 
-        res_all[[ct1]] <- res
+        if (return_all) {
+            res_all[[ct1]] <- res
+        }
     } 
 
     if (return_all) {

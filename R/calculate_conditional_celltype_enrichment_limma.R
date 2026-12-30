@@ -111,60 +111,50 @@ calculate_conditional_celltype_enrichment_limma <- function(
     #### Initialise variables ####
     ps <- coef <- rep(0, length(allCellTypes))
     names(ps) <- names(coef) <- allCellTypes
+    spec <- ctd[[annotLevel]]$specificity
+    hgnc_all <- magmaAdjZ$hgnc_symbol
+    spec_idx <- match(hgnc_all, rownames(spec))
+    magma_non_sym_cols <- setdiff(colnames(magmaAdjZ), "hgnc_symbol")
+    probs_dec <- seq(from = 0, to = 1, by = 0.1)
     #### Loop over each celltype testing for enrichment ####
     count <- 0
     for (ct1 in allCellTypes) {
         count <- count + 1
         messager("Running conditonal enrichment tests:",ct1, v=verbose)
-        hgncS <- magmaAdjZ$hgnc_symbol
-        props <- ctd[[annotLevel]]$specificity[hgncS, ct1]
-        notExp <- rep(0, length(props))
-        #### Drop any genes with expression below threshold ####
-        hgncS <- hgncS[props > thresh]
-        props <- props[props > thresh]
-        notExp[props < thresh] <- -1
+        props_all <- spec[spec_idx, ct1]
+        keep <- which(props_all > thresh)
+        props <- props_all[keep]
         #### Determine which expression decile genes fall into ####
-        quantiles <- stats::quantile(props[props > thresh],
-                                     probs = seq(from = 0, to = 1, by = 0.1))
+        ## props is a pure function of hgnc_symbol, so quantile() on props
+        ## matches the repeated-symbol geneGroups vector identically while
+        ## avoiding the Cartesian merge explosion.
+        quantiles <- stats::quantile(props, probs = probs_dec)
         perc <- as.numeric(cut(props, quantiles, include.lowest = TRUE))
         perc[is.na(perc)] <- 0
-        #### Merge decile groups with MAGMA zscores ####
-        geneGroups <- data.frame(
-            hgnc_symbol = hgncS,
+        #### Attach decile groups to MAGMA zscores and deduplicate once ####
+        magma_with_ct1 <- data.frame(
+            hgnc_symbol = hgnc_all[keep],
             proportion = props,
             percentile = perc,
             stringsAsFactors = FALSE,
             check.rows = FALSE,
             check.names = FALSE
         )
-        magma_with_ct1 <- geneGroups |> 
-            merge(magmaAdjZ, by = "hgnc_symbol") |>
-            dplyr::filter(percentile >= 0)
-        #### Fit a linear model and get p,-value and coefficient (slope) ####
-        mZ <- reshape2::dcast(
-            data = magma_with_ct1,
-            formula = hgnc_symbol ~ variable,
-            fun.aggregate = mean
-        )  
-        mZ2 <- merge(
-            x = mZ,
-            y = magma_with_ct1[, c("hgnc_symbol", "percentile")],
-            by = "hgnc_symbol"
-        ) |> unique()
-        mZ2$residualPercentile <- stats::residuals(
-            stats::lm(formula = percentile ~ ADJ_ZSTAT.y,
-                      data = mZ2)
+        magma_with_ct1 <- cbind(
+            magma_with_ct1,
+            magmaAdjZ[keep, magma_non_sym_cols, drop = FALSE]
         )
+        magma_ct1_uniq <- unique(magma_with_ct1)
         #### Run lmer ####
         mod.mod <- lme4::lmer(value ~ 1 + variable + percentile + 
                                   variable * percentile + 
                                   (1 | hgnc_symbol), 
-                              data = unique(magma_with_ct1),
+                              data = magma_ct1_uniq,
                               REML = FALSE)
         mod.null <- lme4::lmer(value ~ 1 + 
                                    variable + percentile + 
                                    (1 | hgnc_symbol),
-                               data = unique(magma_with_ct1),
+                               data = magma_ct1_uniq,
                                REML = FALSE)
         modANOVA <- stats::anova(mod.mod, mod.null)
         #### Convert p-value to one-sided ####
