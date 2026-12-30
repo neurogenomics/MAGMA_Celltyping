@@ -76,7 +76,12 @@ celltype_associations_pipeline <- function(ctd,
                                            save_dir = tempdir(),
                                            nThread = 1,
                                            version = NULL,
-                                           verbose = TRUE) { 
+                                           verbose = TRUE,
+                                           backend = c("magma", "magma_cache"),
+                                           gsa_cache = NULL,
+                                           threads = NULL,
+                                           magma_cache_bin = NULL) { 
+    backend <- check_backend(backend)
     #### Establish vars in case some are not computed ####
     ctAssocsLinear <- NULL
     ctAssocsTop <- NULL
@@ -129,7 +134,11 @@ celltype_associations_pipeline <- function(ctd,
                     ctd_species = ctd_species,
                     force_new = force_new,
                     version = version,
-                    verbose = verbose
+                    verbose = verbose,
+                    backend = backend,
+                    gsa_cache = gsa_cache,
+                    threads = threads,
+                    magma_cache_bin = magma_cache_bin
                 )
             }, error = function(e) {messager(e,v=verbose);NULL}
             )
@@ -154,7 +163,11 @@ celltype_associations_pipeline <- function(ctd,
                     ctd_species = ctd_species,
                     force_new = force_new,
                     version = version,
-                    verbose = verbose
+                    verbose = verbose,
+                    backend = backend,
+                    gsa_cache = gsa_cache,
+                    threads = threads,
+                    magma_cache_bin = magma_cache_bin
                 )
             }, error = function(e) {messager(e,v=verbose);NULL}
             )

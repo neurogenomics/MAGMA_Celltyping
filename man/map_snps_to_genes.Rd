@@ -18,7 +18,11 @@ map_snps_to_genes(
   storage_dir = tools::R_user_dir("MAGMA.Celltyping", which = "cache"),
   force_new = FALSE,
   version = NULL,
-  verbose = TRUE
+  verbose = TRUE,
+  backend = c("magma", "magma_cache"),
+  ld_cache = NULL,
+  threads = NULL,
+  magma_cache_bin = NULL
 )
 }
 \arguments{
@@ -103,6 +107,20 @@ rerun \code{MAGMA} even if the output files already exist.
 \item{version}{MAGMA version to use.}
 
 \item{verbose}{Print messages.}
+
+\item{backend}{Execution backend: \code{"magma"} (default, official MAGMA
+binary) or \code{"magma_cache"} (clean-room MIT cached engine from
+\code{neurogenomics/magma-cache}).}
+
+\item{ld_cache}{Optional path to a reusable \code{.mldc} LD reference cache
+file (used when \code{backend = "magma_cache"}). If the file does not yet
+exist, it is built once automatically and reused on subsequent calls.}
+
+\item{threads}{Optional positive integer number of CPU threads (used when
+\code{backend = "magma_cache"}).}
+
+\item{magma_cache_bin}{Optional explicit path to the \code{magma-cache}
+executable (overrides \code{MAGMA_CACHE_BIN} and \code{PATH} lookup).}
 }
 \value{
 Path to the genes.out file.

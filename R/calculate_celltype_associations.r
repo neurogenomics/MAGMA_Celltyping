@@ -13,6 +13,18 @@
 #' Used if you want to condition on a different GWAS.
 #' @param EnrichmentMode [Optional] Should either 'Linear' or 'Top 10\%' mode
 #'  be used for testing enrichment?
+#' @param backend Execution backend: \code{"magma"} (default, official MAGMA
+#' binary) or \code{"magma_cache"} (clean-room MIT cached engine from
+#' \code{neurogenomics/magma-cache}).
+#' @param gsa_cache Optional path to a reusable \code{.gsac} inverse-covariance
+#' cache file (used when \code{backend = "magma_cache"}), or \code{TRUE} to
+#' automatically place the cache alongside \code{.genes.raw}
+#' (\code{<prefix>.gsac}). Built on first call and reused across repeated CTD
+#' levels or cell-type datasets.
+#' @param threads Optional positive integer number of CPU threads (used when
+#' \code{backend = "magma_cache"}).
+#' @param magma_cache_bin Optional explicit path to the \code{magma-cache}
+#' executable (overrides \code{MAGMA_CACHE_BIN} and \code{PATH} lookup).
 #' @inheritParams celltype_associations_pipeline
 #'
 #' @returns File path for the genes.out file
@@ -46,13 +58,27 @@ calculate_celltype_associations <- function(ctd,
                                             EnrichmentMode = "Linear",
                                             force_new = FALSE,
                                             version = NULL,
-                                            verbose = TRUE) {
+                                            verbose = TRUE,
+                                            backend = c("magma", "magma_cache"),
+                                            gsa_cache = NULL,
+                                            threads = NULL,
+                                            magma_cache_bin = NULL) {
     # devoptera::args2vars(calculate_celltype_associations)
     
-    #### Check MAGMA installation ####
-    magma_version <- magma_check(version = version,
-                                 return_version = TRUE,
-                                 verbose = verbose)
+    backend <- check_backend(backend)
+    #### Check MAGMA / magma-cache installation ####
+    if (identical(backend, "magma_cache")) {
+        magma_cache_x <- magma_cache_check(
+            magma_cache_bin = magma_cache_bin,
+            verbose = verbose
+        )
+        threads_flag <- magma_cache_threads_flag(threads)
+        magma_version <- package_version("1.10")
+    } else {
+        magma_version <- magma_check(version = version,
+                                     return_version = TRUE,
+                                     verbose = verbose)
+    }
     
     #### Process args ####
     analysis_name <- check_analysis_name(EnrichmentMode = EnrichmentMode,
@@ -132,9 +158,31 @@ calculate_celltype_associations <- function(ctd,
             }
             magma_cmd <- cca_out$magma_cmd
             geneCovarFile <- cca_out$geneCovarFile
-            #### Run MAGMA command ####
-            magma_run(cmd = magma_cmd, 
-                      version = version)
+            #### Run MAGMA / magma-cache command ####
+            if (identical(backend, "magma_cache")) {
+                extra_flags <- character()
+                if (isTRUE(gsa_cache)) {
+                    gsa_cache_path <- paste0(fix_path(magmaPaths$filePathPrefix), ".gsac")
+                    dir.create(dirname(gsa_cache_path), showWarnings = FALSE, recursive = TRUE)
+                    extra_flags <- c(extra_flags, sprintf("--gsa-cache '%s'", gsa_cache_path))
+                } else if (is.character(gsa_cache) && length(gsa_cache) > 0L && nzchar(gsa_cache[1])) {
+                    gsa_cache_path <- fix_path(gsa_cache[1])
+                    dir.create(dirname(gsa_cache_path), showWarnings = FALSE, recursive = TRUE)
+                    extra_flags <- c(extra_flags, sprintf("--gsa-cache '%s'", gsa_cache_path))
+                }
+                if (nzchar(threads_flag)) {
+                    extra_flags <- c(extra_flags, threads_flag)
+                }
+                if (length(extra_flags) > 0L) {
+                    magma_cmd <- paste(magma_cmd, paste(extra_flags, collapse = " "))
+                }
+                magma_cache_run(cmd = magma_cmd,
+                                magma_cache_bin = magma_cache_x,
+                                verbose = verbose)
+            } else {
+                magma_run(cmd = magma_cmd, 
+                          version = version)
+            }
         } else {
             messager("Importing precomputed MAGMA results.",
                      "magma_cmd and geneCovarFile will be set to NULL.",

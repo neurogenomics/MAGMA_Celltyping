@@ -25,7 +25,11 @@ celltype_associations_pipeline(
   save_dir = tempdir(),
   nThread = 1,
   version = NULL,
-  verbose = TRUE
+  verbose = TRUE,
+  backend = c("magma", "magma_cache"),
+  gsa_cache = NULL,
+  threads = NULL,
+  magma_cache_bin = NULL
 )
 }
 \arguments{
@@ -86,6 +90,22 @@ to not save any results).}
 \item{version}{MAGMA version to use.}
 
 \item{verbose}{Print messages.}
+
+\item{backend}{Execution backend: \code{"magma"} (default, official MAGMA
+binary) or \code{"magma_cache"} (clean-room MIT cached engine from
+\code{neurogenomics/magma-cache}).}
+
+\item{gsa_cache}{Optional path to a reusable \code{.gsac} inverse-covariance
+cache file (used when \code{backend = "magma_cache"}), or \code{TRUE} to
+automatically place the cache alongside \code{.genes.raw}
+(\code{<prefix>.gsac}). Built on first call and reused across repeated CTD
+levels or cell-type datasets.}
+
+\item{threads}{Optional positive integer number of CPU threads (used when
+\code{backend = "magma_cache"}).}
+
+\item{magma_cache_bin}{Optional explicit path to the \code{magma-cache}
+executable (overrides \code{MAGMA_CACHE_BIN} and \code{PATH} lookup).}
 }
 \value{
 A list containing the results of each selected
